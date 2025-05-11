@@ -1,0 +1,14 @@
+{
+	"folders": [
+		{
+			"path": "../../LOCAL/ks/app/public/wp-content/themes"
+		},
+		{
+			"path": "../../pdf-booklet-build-kit"
+		},
+		{
+			"path": ".."
+		}
+	],
+	"settings": {}
+}

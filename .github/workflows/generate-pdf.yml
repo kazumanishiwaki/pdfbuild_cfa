@@ -1,0 +1,155 @@
+name: Generate PDF
+
+on:
+  workflow_dispatch:
+    inputs:
+      wp_post_ids:
+        description: 'WordPress投稿ID（複数の場合はカンマ区切り）'
+        required: true
+        default: ''
+      target_slug:
+        description: 'ビルド対象のスラッグ（指定がなければ最初のIDを使用）'
+        required: false
+        default: ''
+      template_type:
+        description: 'テンプレートタイプ（例: peoplelist, text-photo2）。指定なしの場合は自動検出'
+        required: false
+        default: ''
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '18'
+          cache: 'npm'          
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Set build slug
+        id: set-slug
+        run: |
+          TARGET_SLUG="${{ github.event.inputs.target_slug }}"
+          if [ -z "$TARGET_SLUG" ]; then
+            # ターゲットスラッグが指定されていない場合は、最初のIDを使用
+            IDS="${{ github.event.inputs.wp_post_ids }}"
+            FIRST_ID=$(echo $IDS | cut -d ',' -f1)
+            TARGET_SLUG=$FIRST_ID
+          fi
+          echo "使用するスラッグ: $TARGET_SLUG"
+          echo "target_slug=$TARGET_SLUG" >> $GITHUB_OUTPUT
+          
+          # テンプレートタイプの設定（指定されていれば）
+          TEMPLATE_TYPE="${{ github.event.inputs.template_type }}"
+          if [ ! -z "$TEMPLATE_TYPE" ]; then
+            echo "テンプレートタイプ: $TEMPLATE_TYPE"
+            echo "template_type=$TEMPLATE_TYPE" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Fetch latest data from WordPress
+        env:
+          WP_PAGE_IDS: ${{ github.event.inputs.wp_post_ids }}
+          WP_JWT: ${{ secrets.WP_JWT }}
+        run: |
+          echo "WordPressからデータを取得中..."
+          # 明示的にWP_URLを設定
+          export WP_URL="${{ secrets.WP_URL }}"
+          node scripts/fetch-acf.js
+          echo "データ取得完了"
+          ls -la content*.json
+          cat content.json | jq
+
+      - name: List available templates
+        run: |
+          echo "利用可能なテンプレート一覧:"
+          ls -la templates/*.ejs
+          echo ""
+
+      - name: Build PDF
+        id: build-pdf
+        env:
+          SLUG: ${{ steps.set-slug.outputs.target_slug }}
+          TEMPLATE_TYPE: ${{ steps.set-slug.outputs.template_type }}
+        run: |
+          node build.js
+          
+          # 実際に生成されたPDFファイルを見つける
+          echo "ビルドディレクトリ内のPDFファイル:"
+          find . -type f -name "*.pdf" | sort
+          
+          # スラッグベースのファイル名を優先
+          ACTUAL_PDF_FILENAME=$(find . -type f -name "booklet-*.pdf" | head -n 1)
+          ACTUAL_PDF_FILENAME=$(basename "$ACTUAL_PDF_FILENAME")
+          
+          echo "検出されたPDFファイル: $ACTUAL_PDF_FILENAME"
+          echo "pdf_file=$ACTUAL_PDF_FILENAME" >> $GITHUB_OUTPUT
+          
+          # booklet-なしの新しいファイル名を作成（接頭語を削除）
+          NEW_FILENAME="${ACTUAL_PDF_FILENAME#booklet-}"
+          echo "新しいファイル名: $NEW_FILENAME"
+          echo "new_pdf_file=$NEW_FILENAME" >> $GITHUB_OUTPUT
+          
+          # ファイルをコピー
+          cp "$ACTUAL_PDF_FILENAME" "$NEW_FILENAME"
+          
+          # ファイルサイズを取得して人間が読める形式で表示
+          FILE_SIZE=$(stat -c%s "$NEW_FILENAME")
+          FILE_SIZE_HUMAN=$(numfmt --to=iec --suffix=B $FILE_SIZE)
+          echo "pdf_size=$FILE_SIZE_HUMAN" >> $GITHUB_OUTPUT
+
+      - name: Upload PDF to GitHub Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: booklet
+          path: ${{ steps.build-pdf.outputs.new_pdf_file }}
+          retention-days: 14
+
+      - name: Upload PDF to WordPress Server via FTP
+        id: ftp-upload
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.4
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          local-dir: ./
+          server-dir: cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/
+          exclude: |
+            **/*
+            !${{ steps.build-pdf.outputs.new_pdf_file }}
+          dangerous-clean-slate: false
+          
+      - name: Display Upload Information
+        env:
+          PDF_FILENAME: ${{ steps.build-pdf.outputs.new_pdf_file }}
+          PDF_SIZE: ${{ steps.build-pdf.outputs.pdf_size }}
+        run: |
+          echo "==================================================================="
+          echo "📄 PDF情報"
+          echo "==================================================================="
+          echo "📦 ファイル名: $PDF_FILENAME"
+          echo "📊 ファイルサイズ: $PDF_SIZE"
+          echo "🌐 アップロード先FTPパス: cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/$PDF_FILENAME"
+          
+          # WordPressサイト上のURL
+          WP_BASE_URL="http://cfakyoto.com/chorakukan/"
+          echo "🔍 WordPressアクセスURL: $WP_BASE_URL/wp-content/uploads/pdf-booklet/$PDF_FILENAME"
+          echo "==================================================================="
+      
+      - name: Notify WordPress with Run ID
+        env:
+          WEBHOOK: ${{ secrets.WP_WEBHOOK_URL }}
+          POST_ID: ${{ steps.set-slug.outputs.target_slug }}
+          PDF_FILENAME: ${{ steps.build-pdf.outputs.new_pdf_file }}
+        run: |
+          curl -X POST "$WEBHOOK" \
+          -H "Content-Type: application/json" \
+          -d "{\"run_id\": \"${{ github.run_id }}\", \"post_id\": \"$POST_ID\", \"pdf_uploaded\": true, \"pdf_filename\": \"$PDF_FILENAME\"}"
