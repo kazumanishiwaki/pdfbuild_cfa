@@ -125,23 +125,30 @@ jobs:
           exclude: |
             **/*
             !${{ steps.build-pdf.outputs.new_pdf_file }}
+            !${{ steps.build-pdf.outputs.pdf_file }}
           dangerous-clean-slate: false
           
       - name: Display Upload Information
         env:
           PDF_FILENAME: ${{ steps.build-pdf.outputs.new_pdf_file }}
+          PDF_ORIG_FILENAME: ${{ steps.build-pdf.outputs.pdf_file }}
           PDF_SIZE: ${{ steps.build-pdf.outputs.pdf_size }}
         run: |
           echo "==================================================================="
           echo "📄 PDF情報"
           echo "==================================================================="
-          echo "📦 ファイル名: $PDF_FILENAME"
+          echo "📦 スラッグ版ファイル名: $PDF_FILENAME"
+          echo "📦 ID版ファイル名: $PDF_ORIG_FILENAME"
           echo "📊 ファイルサイズ: $PDF_SIZE"
-          echo "🌐 アップロード先FTPパス: cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/$PDF_FILENAME"
+          echo "🌐 アップロード先FTPパス:"
+          echo "   - cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/$PDF_FILENAME"
+          echo "   - cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/$PDF_ORIG_FILENAME"
           
           # WordPressサイト上のURL
           WP_BASE_URL="http://cfakyoto.com/chorakukan/"
-          echo "🔍 WordPressアクセスURL: $WP_BASE_URL/wp-content/uploads/pdf-booklet/$PDF_FILENAME"
+          echo "🔍 WordPressアクセスURL:"
+          echo "   - $WP_BASE_URL/wp-content/uploads/pdf-booklet/$PDF_FILENAME"
+          echo "   - $WP_BASE_URL/wp-content/uploads/pdf-booklet/$PDF_ORIG_FILENAME"
           echo "==================================================================="
       
       - name: Notify WordPress with Run ID
@@ -149,7 +156,8 @@ jobs:
           WEBHOOK: ${{ secrets.WP_WEBHOOK_URL }}
           POST_ID: ${{ steps.set-slug.outputs.target_slug }}
           PDF_FILENAME: ${{ steps.build-pdf.outputs.new_pdf_file }}
+          PDF_ORIG_FILENAME: ${{ steps.build-pdf.outputs.pdf_file }}
         run: |
           curl -X POST "$WEBHOOK" \
           -H "Content-Type: application/json" \
-          -d "{\"run_id\": \"${{ github.run_id }}\", \"post_id\": \"$POST_ID\", \"pdf_uploaded\": true, \"pdf_filename\": \"$PDF_FILENAME\"}"
+          -d "{\"run_id\": \"${{ github.run_id }}\", \"post_id\": \"$POST_ID\", \"pdf_uploaded\": true, \"pdf_filename\": \"$PDF_FILENAME\", \"pdf_orig_filename\": \"$PDF_ORIG_FILENAME\"}"
