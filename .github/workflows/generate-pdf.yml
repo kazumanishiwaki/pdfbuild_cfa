@@ -82,13 +82,23 @@ jobs:
         run: |
           node build.js
           
-          # 実際に生成されたPDFファイルを見つける
+          # ビルドディレクトリ内のPDFファイルを表示
           echo "ビルドディレクトリ内のPDFファイル:"
           find . -type f -name "*.pdf" | sort
           
-          # スラッグベースのファイル名を優先
-          ACTUAL_PDF_FILENAME=$(find . -type f -name "booklet-*.pdf" | head -n 1)
-          ACTUAL_PDF_FILENAME=$(basename "$ACTUAL_PDF_FILENAME")
+          # 数値以外のスラッグ名を持つPDFファイルを優先的に検索（英字を含むファイル名を検索）
+          SLUG_PDF=$(find . -type f -name "booklet-*.pdf" | grep -v "booklet-[0-9]*.pdf" | head -n 1)
+          
+          if [ ! -z "$SLUG_PDF" ]; then
+            # 英数字のスラッグを持つPDFファイルが見つかった場合
+            ACTUAL_PDF_FILENAME=$(basename "$SLUG_PDF")
+            echo "スラッグベースのPDFファイルを検出: $ACTUAL_PDF_FILENAME"
+          else
+            # 英数字のスラッグを持つPDFが見つからない場合、任意のbooklet-*.pdfファイルを検索
+            ACTUAL_PDF_FILENAME=$(find . -type f -name "booklet-*.pdf" | head -n 1)
+            ACTUAL_PDF_FILENAME=$(basename "$ACTUAL_PDF_FILENAME")
+            echo "数値IDベースのPDFファイルを使用: $ACTUAL_PDF_FILENAME"
+          fi
           
           echo "検出されたPDFファイル: $ACTUAL_PDF_FILENAME"
           echo "pdf_file=$ACTUAL_PDF_FILENAME" >> $GITHUB_OUTPUT
