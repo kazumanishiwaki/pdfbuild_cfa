@@ -339,71 +339,29 @@ jobs:
           if [ -n "${FTP_DESTINATION_PATH:-}" ]; then
             dest="${FTP_DESTINATION_PATH%/}/"
           else
-            dest="cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/"
+            # サーバーのルートディレクトリからの相対パス
+            dest="public_html/chorakukan/wp-content/uploads/pdf-booklet/"
             echo "⚠️ FTP_DESTINATION_PATH not set, using default: $dest"
+            echo "⚠️ Note: This assumes FTP root is the account home directory"
           fi
           echo "FTP_TARGET_DIR=$dest" >> "$GITHUB_ENV"
           echo "🎯 FTP target directory: $dest"
 
 
 
-      - name: Upload PDFs to WordPress via FTP (individual files)
-        id: ftp_upload
-        if: ${{ env.FTP_SERVER != '' && env.FTP_USERNAME != '' && env.FTP_PASSWORD != '' }}
-        run: |
-          set -euo pipefail
-          cd "$WORK_DIR"
-          
-          echo "🔍 FTP Upload Debug Information:"
-          echo "  - FTP Server: $FTP_SERVER"
-          echo "  - FTP Username: $FTP_USERNAME"
-          echo "  - Target Directory: $FTP_TARGET_DIR"
-          echo "  - Working Directory: $(pwd)"
-          
-          # デプロイディレクトリの確認
-          echo "📁 Deploy directory contents:"
-          ls -la deploy/ || echo "Deploy directory not found"
-          
-          # 生成されたPDFファイルを個別にアップロード
-          if ls deploy/booklet-*.pdf 1> /dev/null 2>&1; then
-            echo "📤 Uploading individual PDF files to prevent deletion of existing files"
-            
-            # FTPコマンドでの個別ファイルアップロード
-            for pdf_file in deploy/booklet-*.pdf; do
-              if [ -f "$pdf_file" ]; then
-                filename=$(basename "$pdf_file")
-                filesize=$(du -h "$pdf_file" | cut -f1)
-                echo "📤 Uploading: $filename ($filesize)"
-                
-                # FTPスクリプトファイルを作成
-                echo "user $FTP_USERNAME $FTP_PASSWORD" > ftp_script.txt
-                echo "binary" >> ftp_script.txt
-                echo "cd $FTP_TARGET_DIR" >> ftp_script.txt
-                echo "put $pdf_file $filename" >> ftp_script.txt
-                echo "quit" >> ftp_script.txt
-                
-                echo "📋 FTP Script contents:"
-                cat ftp_script.txt | sed 's/user .*/user [USERNAME] [PASSWORD]/'
-                
-                # FTPコマンドを実行（詳細ログ付き）
-                echo "🔄 Executing FTP upload..."
-                if ftp -v -n "$FTP_SERVER" < ftp_script.txt 2>&1; then
-                  echo "✅ Successfully uploaded: $filename"
-                  echo "🌐 Expected URL: ${WP_URL%/}/wp-content/uploads/pdf-booklet/$filename"
-                else
-                  echo "❌ Failed to upload: $filename"
-                  echo "🔍 FTP command exit code: $?"
-                fi
-                
-                # 一時ファイルを削除
-                rm -f ftp_script.txt
-              fi
-            done
-          else
-            echo "⚠️ No PDF files to upload"
-            echo "🔍 Available files in work directory:"
-            find . -name "*.pdf" -type f || echo "No PDF files found"
-          fi
+      - name: Upload PDF to WordPress Server via FTP
+        id: ftp-upload
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.4
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          local-dir: ${{ env.WORK_DIR }}/deploy/
+          server-dir: cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/
+          exclude: |
+            **/*
+            !booklet-*.pdf
+          dangerous-clean-slate: false
 
 
       - name: Verify public URL (optional)
