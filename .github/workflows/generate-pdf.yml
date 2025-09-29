@@ -1,174 +1,443 @@
-name: Generate PDF
+name: Generate PDF Booklets
 
 on:
   workflow_dispatch:
     inputs:
       wp_post_ids:
-        description: 'WordPress投稿ID（複数の場合はカンマ区切り）'
+        description: 'WordPress ページ/投稿ID（カンマ区切り: 123,456,789）'
         required: true
-        default: ''
       target_slug:
-        description: 'ビルド対象のスラッグ（指定がなければ最初のIDを使用）'
+        description: 'ターゲットとなるページIDまたはスラッグ（任意）'
         required: false
         default: ''
       template_type:
-        description: 'テンプレートタイプ（例: peoplelist, text-photo2）。指定なしの場合は自動検出'
+        description: 'テンプレートタイプ（空なら自動判定）'
+        required: false
+        default: ''
+      concurrency:
+        description: 'PDF 同時生成数（Vivliostyle安定のため 2〜3 推奨）'
+        required: false
+        default: '2'
+      skip_schema:
+        description: 'スキーマ検証をスキップ（1/true でスキップ）'
+        required: false
+        default: '0'
+      allow_dummy:
+        description: 'ダミーデータ生成を許可（1/true で許可）'
+        required: false
+        default: '0'
+      spread_mode:
+        description: '見開き表示モード（true で見開きPDF生成）'
+        required: false
+        default: 'false'
+      output_suffix:
+        description: '出力ファイル名のサフィックス（見開きPDFの場合は -spread）'
         required: false
         default: ''
 
+# 並行実行制御: 同じページIDでの同時実行を防ぐ（見開きモード考慮）
+concurrency:
+  group: pdf-generation-${{ github.event.inputs.wp_post_ids }}-${{ github.event.inputs.spread_mode || 'normal' }}
+  cancel-in-progress: false
+
 jobs:
+
   build:
     runs-on: ubuntu-latest
+    env:
+      WP_URL: ${{ secrets.WP_URL }}
+      WP_USER: ${{ secrets.WP_USER }}
+      WP_PASS: ${{ secrets.WP_PASS }}
+      WP_JWT: ${{ secrets.WP_JWT }}
+      WP_BASIC_USER: ${{ secrets.WP_BASIC_USER }}
+      WP_BASIC_PASS: ${{ secrets.WP_BASIC_PASS }}
+      ON_ERROR: "continue"
+      CONCURRENCY: ${{ github.event.inputs.concurrency }}
+      TEMPLATE_TYPE: ${{ github.event.inputs.template_type }}
+      SKIP_SCHEMA: ${{ github.event.inputs.skip_schema }}
+      TARGET_SLUG: ${{ github.event.inputs.target_slug }}
+      WEBHOOK: ${{ secrets.WP_WEBHOOK_URL }}
+      ALLOW_DUMMY: ${{ github.event.inputs.allow_dummy }}
+      FTP_SERVER: ${{ secrets.FTP_SERVER }}
+      FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+      FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+      FTP_DESTINATION_PATH: ${{ secrets.FTP_DESTINATION_PATH }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_NUMBER: ${{ github.run_number }}
+      SPREAD_MODE: ${{ github.event.inputs.spread_mode }}
+      OUTPUT_SUFFIX: ${{ github.event.inputs.output_suffix }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
+    
+    
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
         with:
-          fetch-depth: 0
+          node-version: '20'
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: '18'
-          cache: 'npm'          
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Set build slug
-        id: set-slug
+      - name: Install deps
         run: |
-          TARGET_SLUG="${{ github.event.inputs.target_slug }}"
-          if [ -z "$TARGET_SLUG" ]; then
-            # ターゲットスラッグが指定されていない場合は、最初のIDを使用
-            IDS="${{ github.event.inputs.wp_post_ids }}"
-            FIRST_ID=$(echo $IDS | cut -d ',' -f1)
-            TARGET_SLUG=$FIRST_ID
-          fi
-          echo "使用するスラッグ: $TARGET_SLUG"
-          echo "target_slug=$TARGET_SLUG" >> $GITHUB_OUTPUT
-          
-          # テンプレートタイプの設定（指定されていれば）
-          TEMPLATE_TYPE="${{ github.event.inputs.template_type }}"
-          if [ ! -z "$TEMPLATE_TYPE" ]; then
-            echo "テンプレートタイプ: $TEMPLATE_TYPE"
-            echo "template_type=$TEMPLATE_TYPE" >> $GITHUB_OUTPUT
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
           fi
 
-      - name: Fetch latest data from WordPress
+      - name: Setup isolated workspace
+        run: |
+          echo "🏗️ Setting up isolated workspace for run ${{ github.run_id }}"
+          
+          # 実行ごとに独立したディレクトリを作成
+          WORK_DIR="work-${{ github.run_id }}"
+          mkdir -p "$WORK_DIR"/{out,deploy,scripts}
+          
+          # 必要なスクリプトファイルをコピー
+          cp scripts/build-one.js "$WORK_DIR/scripts/"
+          cp scripts/build-batch.js "$WORK_DIR/scripts/"
+          cp scripts/fetch-acf.js "$WORK_DIR/scripts/"
+          cp package.json "$WORK_DIR/" 2>/dev/null || echo "package.json not found, skipping"
+          
+          # 環境変数として設定
+          echo "WORK_DIR=$WORK_DIR" >> "$GITHUB_ENV"
+          echo "OUT_DIR=$WORK_DIR/out" >> "$GITHUB_ENV"
+          echo "DEPLOY_DIR=$WORK_DIR/deploy" >> "$GITHUB_ENV"
+          
+          echo "✅ Workspace created: $WORK_DIR"
+          echo "✅ Scripts copied to: $WORK_DIR/scripts/"
+          
+          # デバッグ: ワークスペースの内容確認
+          echo "📁 Workspace contents:"
+          ls -la "$WORK_DIR"
+          echo "📁 Scripts directory:"
+          ls -la "$WORK_DIR/scripts"
+
+      - name: Fetch ACF (public first)
         env:
+          WP_URL: ${{ env.WP_URL }}
           WP_PAGE_IDS: ${{ github.event.inputs.wp_post_ids }}
+          # 認証情報を必要に応じて渡す（公開ページなら不要、非公開なら必要）
+          WP_JWT: ${{ env.WP_JWT }}
+          WP_BASIC_USER: ${{ env.WP_BASIC_USER }}
+          WP_BASIC_PASS: ${{ env.WP_BASIC_PASS }}
+          # ダミーデータ生成を無効化（実際のデータのみ使用）
+          ALLOW_DUMMY: 0
+          # 見開き時はページ番号ベースで相方ページを自動発見
+          DISCOVER_ADJACENT_BY_PAGENUM: ${{ env.SPREAD_MODE }}
         run: |
           set -euo pipefail
-          echo "WordPressからデータを取得中..."
-          # 明示的にWP_URLを設定
-          export WP_URL="${{ secrets.WP_URL }}"
-          # 無認証で取得するために JWT を未設定化
-          unset WP_JWT || true
-          node scripts/fetch-acf.js
-          echo "データ取得完了"
-          ls -la content*.json || true
-          test -f content.json && (cat content.json | jq -C | head -n 200 || true) || true
-      - name: List available templates
-        run: |
-          echo "利用可能なテンプレート一覧:"
-          ls -la templates/*.ejs
-          echo ""
-
-      - name: Build PDF
-        id: build-pdf
-        env:
-          SLUG: ${{ steps.set-slug.outputs.target_slug }}
-          TEMPLATE_TYPE: ${{ steps.set-slug.outputs.template_type }}
-        run: |
-          node build.js
+          echo "🔎 Fetch ACF for: $WP_PAGE_IDS"
+          echo "🌐 WordPress URL: $WP_URL"
+          echo "🎛️ ALLOW_DUMMY: ${ALLOW_DUMMY:-0}"
+          echo "📖 SPREAD_MODE: ${SPREAD_MODE:-false}"
+          echo "🧭 DISCOVER_ADJACENT_BY_PAGENUM: ${DISCOVER_ADJACENT_BY_PAGENUM:-false}"
+          echo "📝 OUTPUT_SUFFIX: ${OUTPUT_SUFFIX:-}"
+          echo "🏗️ Workspace directory: $WORK_DIR"
+          echo "📁 Current directory: $(pwd)"
           
-          # ビルドディレクトリ内のPDFファイルを表示
-          echo "ビルドディレクトリ内のPDFファイル:"
-          find . -type f -name "*.pdf" | sort
-          
-          # 数値以外のスラッグ名を持つPDFファイルを優先的に検索（英字を含むファイル名を検索）
-          SLUG_PDF=$(find . -type f -name "booklet-*.pdf" | grep -v "booklet-[0-9]*.pdf" | head -n 1)
-          
-          if [ ! -z "$SLUG_PDF" ]; then
-            # 英数字のスラッグを持つPDFファイルが見つかった場合
-            ACTUAL_PDF_FILENAME=$(basename "$SLUG_PDF")
-            echo "スラッグベースのPDFファイルを検出: $ACTUAL_PDF_FILENAME"
-          else
-            # 英数字のスラッグを持つPDFが見つからない場合、任意のbooklet-*.pdfファイルを検索
-            ACTUAL_PDF_FILENAME=$(find . -type f -name "booklet-*.pdf" | head -n 1)
-            ACTUAL_PDF_FILENAME=$(basename "$ACTUAL_PDF_FILENAME")
-            echo "数値IDベースのPDFファイルを使用: $ACTUAL_PDF_FILENAME"
+          # 必須パラメータの確認
+          if [ -z "${WP_URL:-}" ]; then
+            echo "❌ ERROR: WP_URL is not set!"
+            exit 1
           fi
           
-          echo "検出されたPDFファイル: $ACTUAL_PDF_FILENAME"
-          echo "pdf_file=$ACTUAL_PDF_FILENAME" >> $GITHUB_OUTPUT
+          if [ -z "${WP_PAGE_IDS:-}" ]; then
+            echo "❌ ERROR: WP_PAGE_IDS is not set!"
+            exit 1
+          fi
           
-          # booklet-なしの新しいファイル名を作成（接頭語を削除）
-          NEW_FILENAME="${ACTUAL_PDF_FILENAME#booklet-}"
-          echo "新しいファイル名: $NEW_FILENAME"
-          echo "new_pdf_file=$NEW_FILENAME" >> $GITHUB_OUTPUT
+          # 認証情報の確認（デバッグ用）
+          if [ -n "${WP_JWT:-}" ]; then
+            echo "🔐 JWT token available"
+          elif [ -n "${WP_BASIC_USER:-}" ] && [ -n "${WP_BASIC_PASS:-}" ]; then
+            echo "🔐 Basic auth available"
+          else
+            echo "🔓 No auth credentials (public access only)"
+          fi
           
-          # ファイルをコピー
-          cp "$ACTUAL_PDF_FILENAME" "$NEW_FILENAME"
+          # WordPress URLの接続テスト
+          echo "🔍 Testing WordPress connection..."
+          if curl -s -f "$WP_URL" > /dev/null; then
+            echo "✅ WordPress site is accessible"
+          else
+            echo "❌ WARNING: WordPress site may not be accessible"
+          fi
           
-          # ファイルサイズを取得して人間が読める形式で表示
-          FILE_SIZE=$(stat -c%s "$NEW_FILENAME")
-          FILE_SIZE_HUMAN=$(numfmt --to=iec --suffix=B $FILE_SIZE)
-          echo "pdf_size=$FILE_SIZE_HUMAN" >> $GITHUB_OUTPUT
+          # REST API認証テスト
+          if [ -n "${WP_JWT:-}" ]; then
+            echo "🔐 Testing JWT authentication..."
+            REST_URL="${WP_URL%/}/wp-json/wp/v2/users/me"
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $WP_JWT" "$REST_URL")
+            echo "📊 JWT auth test result: HTTP $HTTP_STATUS"
+            if [ "$HTTP_STATUS" = "200" ]; then
+              echo "✅ JWT authentication working"
+            else
+              echo "❌ JWT authentication failed"
+            fi
+          elif [ -n "${WP_BASIC_USER:-}" ] && [ -n "${WP_BASIC_PASS:-}" ]; then
+            echo "🔐 Testing Basic authentication..."
+            REST_URL="${WP_URL%/}/wp-json/wp/v2/users/me"
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -u "$WP_BASIC_USER:$WP_BASIC_PASS" "$REST_URL")
+            echo "📊 Basic auth test result: HTTP $HTTP_STATUS"
+            if [ "$HTTP_STATUS" = "200" ]; then
+              echo "✅ Basic authentication working"
+            else
+              echo "❌ Basic authentication failed"
+            fi
+          else
+            echo "🔓 No authentication credentials to test"
+          fi
+          
+          test -f scripts/fetch-acf.js
+          
+          # ページIDの展開は行わず、番号ベースでの相方探索に委ねる
+          FETCH_PAGE_IDS="$WP_PAGE_IDS"
+          echo "📋 Using provided page IDs only: $FETCH_PAGE_IDS"
+          
+          # fetch-acf.jsの実行（詳細ログ付き）
+          echo "🚀 Running fetch-acf.js in workspace: $WORK_DIR"
+          
+          # ワークディレクトリの存在確認
+          if [ ! -d "$WORK_DIR" ]; then
+            echo "❌ ERROR: Workspace directory $WORK_DIR does not exist!"
+            echo "🔍 Available directories:"
+            ls -la
+            echo "🔍 Environment variables:"
+            env | grep -E "(WORK_DIR|OUT_DIR|DEPLOY_DIR)" || echo "No workspace env vars found"
+            exit 1
+          fi
+          
+          cd "$WORK_DIR"
+          if node scripts/fetch-acf.js "$FETCH_PAGE_IDS"; then
+            echo "✅ fetch-acf.js completed successfully"
+          else
+            echo "❌ fetch-acf.js failed with exit code $?"
+            echo "🔍 This may cause dummy data fallback"
+            exit 1
+          fi
+          
+          echo "📄 Generated files:"
+          ls -1 content-*.json id-slug-map.json
 
-      - name: Upload PDF to GitHub Artifacts
+      - name: Verify content files
+        run: |
+          echo "📋 Content verification in: $WORK_DIR"
+          cd "$WORK_DIR"
+          ls -la content-*.json id-slug-map.json 2>/dev/null || echo "⚠️ Content files not found"
+          
+          # ダミーデータチェック
+          if grep -q "Demo Booklet\|ダミーの本文" content-*.json 2>/dev/null; then
+            echo "⚠️ WARNING: Dummy data detected!"
+          else
+            echo "✅ Real WordPress data confirmed"
+          fi
+
+      - name: Build PDFs
+        run: |
+          echo "🏗️ Building PDFs in: $WORK_DIR"
+          cd "$WORK_DIR"
+          
+          # 見開きモードの確認とビルドコマンドの調整
+          if [ "${SPREAD_MODE:-false}" = "true" ]; then
+            echo "📖 Building in spread mode with suffix: ${OUTPUT_SUFFIX:-}"
+            node scripts/build-batch.js --pdf --out out --spread --suffix "${OUTPUT_SUFFIX:-}"
+          else
+            echo "📄 Building in normal mode"
+            node scripts/build-batch.js --pdf --out out
+          fi
+
+      - name: Verify PDFs generated
+        run: |
+          echo "📄 Generated PDFs in: $WORK_DIR"
+          cd "$WORK_DIR"
+          
+          if ls out/booklet-*.pdf 1> /dev/null 2>&1; then
+            echo "✅ PDFs generated successfully:"
+            for pdf in out/booklet-*.pdf; do
+              if [ -f "$pdf" ]; then
+                filename=$(basename "$pdf")
+                size=$(du -h "$pdf" | cut -f1)
+                echo "  📄 $filename ($size)"
+                
+                # 見開きPDFかどうかを判定
+                if [[ "$filename" == *"-spread.pdf" ]]; then
+                  echo "    📖 → Spread PDF (見開きレイアウト)"
+                else
+                  echo "    📄 → Normal PDF (通常レイアウト)"
+                fi
+              fi
+            done
+            
+            # 見開きモードの場合、追加情報を表示
+            if [ "${SPREAD_MODE:-false}" = "true" ]; then
+              echo ""
+              echo "📖 Spread mode summary:"
+              echo "  - Target page ID: ${WP_PAGE_IDS:-unknown}"
+              echo "  - Output suffix: ${OUTPUT_SUFFIX:--spread}"
+              echo "  - Layout: A3 landscape with left/right pages"
+            fi
+          else
+            echo "❌ No PDFs generated"
+            exit 1
+          fi
+
+      - name: Normalize filename to page ID (optional)
+        if: ${{ env.TARGET_SLUG != '' }}
+        run: |
+          set -euo pipefail
+          cd "$WORK_DIR"
+          ID="${TARGET_SLUG}"
+          
+          # 見開きモードの場合はサフィックスを追加
+          if [ "${SPREAD_MODE:-false}" = "true" ] && [ -n "${OUTPUT_SUFFIX:-}" ]; then
+            TARGET_FILE="out/booklet-${ID}${OUTPUT_SUFFIX}.pdf"
+            echo "📖 Target file for spread mode: ${TARGET_FILE}"
+          else
+            TARGET_FILE="out/booklet-${ID}.pdf"
+            echo "📄 Target file for normal mode: ${TARGET_FILE}"
+          fi
+          
+          # 生成されたPDFファイルを探す
+          FIRST=$(ls -1 out/booklet-*.pdf 2>/dev/null | head -n1 || true)
+          if [ -n "${FIRST}" ]; then
+            # 同じファイル名でない場合のみコピー（上書き）
+            if [ "${FIRST}" != "${TARGET_FILE}" ]; then
+              cp "${FIRST}" "${TARGET_FILE}"
+              echo "📄 Copied ${FIRST} to ${TARGET_FILE}"
+            else
+              echo "✅ File already has correct name: ${TARGET_FILE}"
+            fi
+          else
+            echo "⚠️ No PDF found to normalize."
+          fi
+
+      - name: Stage PDFs for FTP upload
+        run: |
+          cd "$WORK_DIR"
+          mkdir -p deploy
+          if ls out/booklet-*.pdf 1> /dev/null 2>&1; then
+            cp out/booklet-*.pdf deploy/
+            echo "✅ PDFs staged for upload"
+          else
+            echo "⚠️ No PDFs to upload"
+          fi
+
+      - name: Set FTP target directory
+        if: ${{ env.FTP_SERVER != '' && env.FTP_USERNAME != '' && env.FTP_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          # FTP_DESTINATION_PATHが設定されていない場合はデフォルトを使用
+          if [ -n "${FTP_DESTINATION_PATH:-}" ]; then
+            dest="${FTP_DESTINATION_PATH%/}/"
+          else
+            dest="kazumanishiwaki.net/public_html/ks/wp-content/uploads/pdf-booklet/"
+            echo "⚠️ FTP_DESTINATION_PATH not set, using default: $dest"
+          fi
+          echo "FTP_TARGET_DIR=$dest" >> "$GITHUB_ENV"
+          echo "🎯 FTP target directory: $dest"
+
+
+
+      - name: Upload PDFs to WordPress via FTP (individual files)
+        id: ftp_upload
+        if: ${{ env.FTP_SERVER != '' && env.FTP_USERNAME != '' && env.FTP_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          cd "$WORK_DIR"
+          
+          # 生成されたPDFファイルを個別にアップロード
+          if ls deploy/booklet-*.pdf 1> /dev/null 2>&1; then
+            echo "📤 Uploading individual PDF files to prevent deletion of existing files"
+            
+            # FTPコマンドでの個別ファイルアップロード
+            for pdf_file in deploy/booklet-*.pdf; do
+              if [ -f "$pdf_file" ]; then
+                filename=$(basename "$pdf_file")
+                echo "📤 Uploading: $filename"
+                
+                # FTPスクリプトファイルを作成
+                echo "user $FTP_USERNAME $FTP_PASSWORD" > ftp_script.txt
+                echo "binary" >> ftp_script.txt
+                echo "cd $FTP_TARGET_DIR" >> ftp_script.txt
+                echo "put $pdf_file $filename" >> ftp_script.txt
+                echo "quit" >> ftp_script.txt
+                
+                # FTPコマンドを実行
+                if ftp -n "$FTP_SERVER" < ftp_script.txt; then
+                  echo "✅ Successfully uploaded: $filename"
+                else
+                  echo "❌ Failed to upload: $filename"
+                fi
+                
+                # 一時ファイルを削除
+                rm -f ftp_script.txt
+              fi
+            done
+          else
+            echo "⚠️ No PDF files to upload"
+          fi
+
+
+      - name: Verify public URL (optional)
+        if: ${{ env.WP_URL != '' && env.TARGET_SLUG != '' }}
+        run: |
+          set -euo pipefail
+          
+          # 見開きモードの場合はサフィックスを追加
+          if [ "${SPREAD_MODE:-false}" = "true" ] && [ -n "${OUTPUT_SUFFIX:-}" ]; then
+            URL="${WP_URL%/}/wp-content/uploads/pdf-booklet/booklet-${TARGET_SLUG}${OUTPUT_SUFFIX}.pdf"
+            echo "🔍 Checking spread PDF public URL: $URL"
+          else
+            URL="${WP_URL%/}/wp-content/uploads/pdf-booklet/booklet-${TARGET_SLUG}.pdf"
+            echo "🔍 Checking normal PDF public URL: $URL"
+          fi
+          
+          code=$(curl -s -o /dev/null -w "%{http_code}" "$URL")
+          echo "📡 HTTP response: $code"
+          if [ "$code" = "200" ]; then
+            echo "✅ PDF is publicly accessible"
+          else
+            echo "⚠️ PDF not accessible (HTTP $code)"
+          fi
+
+      - name: Upload PDFs (artifact)
+        if: ${{ hashFiles('work-*/out/booklet-*.pdf') != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: booklet
-          path: ${{ steps.build-pdf.outputs.new_pdf_file }}
-          retention-days: 14
+          name: pdf-booklets-${{ github.run_id }}
+          path: |
+            ${{ env.WORK_DIR }}/out/booklet-*.pdf
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Upload PDF to WordPress Server via FTP
-        id: ftp-upload
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.4
-        with:
-          server: ${{ secrets.FTP_SERVER }}
-          username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          local-dir: ./
-          server-dir: cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/
-          exclude: |
-            **/*
-            !${{ steps.build-pdf.outputs.new_pdf_file }}
-            !${{ steps.build-pdf.outputs.pdf_file }}
-          dangerous-clean-slate: false
-          
-      - name: Display Upload Information
+      - name: Report if no PDFs generated
+        if: ${{ hashFiles('work-*/out/booklet-*.pdf') == '' }}
+        run: echo "⚠️ No PDF files were generated"
+
+      - name: Notify WordPress (webhook) - optional
+        if: ${{ env.WEBHOOK != '' }}
         env:
-          PDF_FILENAME: ${{ steps.build-pdf.outputs.new_pdf_file }}
-          PDF_ORIG_FILENAME: ${{ steps.build-pdf.outputs.pdf_file }}
-          PDF_SIZE: ${{ steps.build-pdf.outputs.pdf_size }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          echo "==================================================================="
-          echo "📄 PDF情報"
-          echo "==================================================================="
-          echo "📦 スラッグ版ファイル名: $PDF_FILENAME"
-          echo "📦 ID版ファイル名: $PDF_ORIG_FILENAME"
-          echo "📊 ファイルサイズ: $PDF_SIZE"
-          echo "🌐 アップロード先FTPパス:"
-          echo "   - cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/$PDF_FILENAME"
-          echo "   - cfakyoto.com/public_html/chorakukan/wp-content/uploads/pdf-booklet/$PDF_ORIG_FILENAME"
-          
-          # WordPressサイト上のURL
-          WP_BASE_URL="http://cfakyoto.com/chorakukan/"
-          echo "🔍 WordPressアクセスURL:"
-          echo "   - $WP_BASE_URL/wp-content/uploads/pdf-booklet/$PDF_FILENAME"
-          echo "   - $WP_BASE_URL/wp-content/uploads/pdf-booklet/$PDF_ORIG_FILENAME"
-          echo "==================================================================="
-      
-      - name: Notify WordPress with Run ID
-        env:
-          WEBHOOK: ${{ secrets.WP_WEBHOOK_URL }}
-          POST_ID: ${{ steps.set-slug.outputs.target_slug }}
-          PDF_FILENAME: ${{ steps.build-pdf.outputs.new_pdf_file }}
-          PDF_ORIG_FILENAME: ${{ steps.build-pdf.outputs.pdf_file }}
+          set -euo pipefail
+          cd "$WORK_DIR"
+          echo "📣 Sending webhook notification..."
+          # Collect files from out/ but do not fail if none exist
+          FILES=$((ls -1 out/booklet-*.pdf 2>/dev/null || true) | jq -R . | jq -s .)
+          curl -sS -X POST "$WEBHOOK" \
+            -H "Content-Type: application/json" \
+            -d "{\"run_id\":\"$RUN_ID\",\"files\":$FILES}"
+          echo "✅ Webhook sent to: $WEBHOOK"
+
+      - name: Cleanup workspace
+        if: always()
         run: |
-          curl -X POST "$WEBHOOK" \
-          -H "Content-Type: application/json" \
-          -d "{\"run_id\": \"${{ github.run_id }}\", \"post_id\": \"$POST_ID\", \"pdf_uploaded\": true, \"pdf_filename\": \"$PDF_FILENAME\", \"pdf_orig_filename\": \"$PDF_ORIG_FILENAME\"}"
+          echo "🧹 Cleaning up workspace: $WORK_DIR"
+          if [ -d "$WORK_DIR" ]; then
+            rm -rf "$WORK_DIR"
+            echo "✅ Workspace cleaned up"
+          else
+            echo "ℹ️ No workspace to clean"
+          fi
