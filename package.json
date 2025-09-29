@@ -1,16 +1,15 @@
 {
-  "name": "pdf-booklet-build-kit",
-  "version": "1.0.0",
+  "name": "pdf-booklet-local",
+  "version": "0.1.0",
+  "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.js",
-    "build:local": "node scripts/fetch-acf.js && node build.js"
+    "build:dummy": "node scripts/build-batch.js --src examples/dummy --out out",
+    "build:dummy:pdf": "node scripts/build-batch.js --src examples/dummy --out out --pdf",
+    "pages:create": "node scripts/create-pages.js --from data/pages-to-create.csv --status draft",
+    "pages:wxr": "node scripts/csv-to-wxr.js --from data/pages-to-create.csv --out out/pages-for-import.wxr.xml --status draft"
   },
-  "dependencies": {
-    "@vivliostyle/cli": "^9.0.2",
-    "dotenv": "^16.4.5",
-    "ejs": "^3.1.9",
-    "node-fetch": "^3.3.2",
-    "tailwindcss": "^3.4.1"
+  "devDependencies": {
+    "puppeteer": "^24.19.0"
   }
 }

@@ -58,16 +58,17 @@ jobs:
       - name: Fetch latest data from WordPress
         env:
           WP_PAGE_IDS: ${{ github.event.inputs.wp_post_ids }}
-          WP_JWT: ${{ secrets.WP_JWT }}
         run: |
+          set -euo pipefail
           echo "WordPressからデータを取得中..."
           # 明示的にWP_URLを設定
           export WP_URL="${{ secrets.WP_URL }}"
+          # 無認証で取得するために JWT を未設定化
+          unset WP_JWT || true
           node scripts/fetch-acf.js
           echo "データ取得完了"
-          ls -la content*.json
-          cat content.json | jq
-
+          ls -la content*.json || true
+          test -f content.json && (cat content.json | jq -C | head -n 200 || true) || true
       - name: List available templates
         run: |
           echo "利用可能なテンプレート一覧:"
