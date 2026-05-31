@@ -30,6 +30,18 @@ function ensureDir(p) {
   fs.mkdirSync(p, { recursive: true });
 }
 
+function resolveIndexedContentFile(indexedPath, dir) {
+  if (!indexedPath) return null;
+  const filePath = path.isAbsolute(indexedPath)
+    ? indexedPath
+    : path.join(dir, indexedPath);
+
+  if (fs.existsSync(filePath)) return filePath;
+
+  console.warn(`⚠️ Indexed content file not found, falling back to directory scan: ${filePath}`);
+  return null;
+}
+
 function htmlEscape(s = '') {
   return String(s)
     .replace(/&/g, '&amp;')
@@ -619,14 +631,15 @@ async function main() {
     const dir = path.dirname(json);
     const indexPath = path.join(dir, 'page-index.json');
     let leftPageFile = null, rightPageFile = null;
+    const allFiles = fs.readdirSync(dir).filter(f => f.startsWith('content-') && f.endsWith('.json'));
 
     if (fs.existsSync(indexPath)) {
       // インデックスによる高速検索
       try {
         const pageIndex = JSON.parse(fs.readFileSync(indexPath, 'utf-8'));
         console.log(`🔍 Using page-index.json for adjacent lookup: ${indexPath}`);
-        leftPageFile = pageIndex[leftPageNumber] || null;
-        rightPageFile = pageIndex[rightPageNumber] || null;
+        leftPageFile = resolveIndexedContentFile(pageIndex[leftPageNumber], dir);
+        rightPageFile = resolveIndexedContentFile(pageIndex[rightPageNumber], dir);
         console.log(`🎯 Index results: Left: ${leftPageFile ? 'found' : 'NOT FOUND'}, Right: ${rightPageFile ? 'found' : 'NOT FOUND'}`);
         console.log('');
       } catch (e) {
@@ -636,7 +649,6 @@ async function main() {
 
     // フォールバック：全ファイルを走査
     if (!leftPageFile || !rightPageFile) {
-      const allFiles = fs.readdirSync(dir).filter(f => f.startsWith('content-') && f.endsWith('.json'));
       console.log(`🔍 Searching for adjacent pages in directory: ${dir}`);
       console.log(`📁 Available content files: ${allFiles.length} files`);
 

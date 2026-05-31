@@ -62,7 +62,7 @@ async function main() {
   }
 
   // Build a quick page index for efficient adjacent-page lookup
-  // Map: pdf_page_number (number) -> absolute file path
+  // Map: pdf_page_number (number) -> content JSON file name
   try {
     const index = {};
     let minNum = Infinity;
@@ -73,7 +73,7 @@ async function main() {
         const data = JSON.parse(raw);
         const n = parseInt(data.pdf_page_number || data.id);
         if (!Number.isNaN(n)) {
-          index[n] = f;
+          index[n] = path.basename(f);
           if (n < minNum) minNum = n;
           if (n > maxNum) maxNum = n;
         }
