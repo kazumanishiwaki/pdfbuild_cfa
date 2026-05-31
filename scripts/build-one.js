@@ -134,6 +134,13 @@ function generateTemplateContent(data, template) {
         </div>
       `;
       
+    case 'heading-text-image-2':
+    case 'heading-text-image-3-large-medium':
+    case 'heading-text-image-4-large-small':
+    case 'heading-text-image-4-medium':
+    case 'heading-text-image-5-medium-small':
+      return generateHeadingTextImages(data, template);
+
     case 'text-photo2':
     default:
       // 後方互換性：既存のtext-photo2テンプレート
@@ -178,6 +185,53 @@ function generateImageBlock(image, caption) {
       <img src="${image.url}" alt="${htmlEscape(image.alt || '')}" />
       ${caption ? `<figcaption>${htmlEscape(caption)}</figcaption>` : ''}
     </figure>
+  `;
+}
+
+// 「見出し＋左本文＋右画像キャプション×N」系のレイアウト定義
+// 各グループ = 同じサイズで横並びにする [画像フィールド名, キャプションフィールド名] 群
+// （ACF のフィールド名に一致。fetch-acf.js の HEADING_TEXT_IMAGE_SCHEMA と対応）
+const HEADING_TEXT_IMAGE_SCHEMA = {
+  'heading-text-image-2': [
+    { size: 'medium', fields: [['image_1', 'caption_1'], ['image_2', 'caption_2']] }
+  ],
+  'heading-text-image-3-large-medium': [
+    { size: 'large',  fields: [['image_large', 'caption_large']] },
+    { size: 'medium', fields: [['image_medium_1', 'caption_medium_1'], ['image_medium_2', 'caption_medium_2']] }
+  ],
+  'heading-text-image-4-large-small': [
+    { size: 'large', fields: [['image_large', 'caption_large']] },
+    { size: 'small', fields: [['image_small_1', 'caption_small_1'], ['image_small_2', 'caption_small_2'], ['image_small_3', 'caption_small_3']] }
+  ],
+  'heading-text-image-4-medium': [
+    { size: 'medium', fields: [['image_medium_1', 'caption_medium_1'], ['image_medium_2', 'caption_medium_2'], ['image_medium_3', 'caption_medium_3'], ['image_medium_4', 'caption_medium_4']] }
+  ],
+  'heading-text-image-5-medium-small': [
+    { size: 'medium', fields: [['image_medium_1', 'caption_medium_1'], ['image_medium_2', 'caption_medium_2']] },
+    { size: 'small', fields: [['image_small_1', 'caption_small_1'], ['image_small_2', 'caption_small_2'], ['image_small_3', 'caption_small_3']] }
+  ]
+};
+
+// 見出し + 左本文 + 右画像キャプション×N をレンダリング
+function generateHeadingTextImages(data, template) {
+  const groups = HEADING_TEXT_IMAGE_SCHEMA[template] || [];
+  const imagesHtml = groups.map((group) => {
+    const figs = group.fields
+      .map(([imgKey, capKey]) => generateImageBlock(data[imgKey], data[capKey]))
+      .join('');
+    return `<div class="image-row image-${group.size}-row">${figs}</div>`;
+  }).join('');
+
+  return `
+    ${data.heading ? `<h2>${htmlEscape(data.heading)}</h2>` : ''}
+    <div class="content-with-images">
+      <div class="text-column">
+        ${data.left_content ? `<p>${htmlEscape(data.left_content)}</p>` : ''}
+      </div>
+      <div class="images-column">
+        ${imagesHtml}
+      </div>
+    </div>
   `;
 }
 
@@ -263,6 +317,24 @@ function renderHTML(data, spread = false, nextPageData = null, leftPageData = nu
       .section { margin: 20px 0; }
       .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
       .image-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 15px; margin-top: 20px; }
+      /* ⑨ 見出し＋左右カラム本文 */
+      .two-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 12px; }
+      .two-columns .column-left, .two-columns .column-right { min-width: 0; }
+
+      /* ⑩〜⑮ 見出し＋左本文＋右画像キャプション */
+      .text-image-layout, .content-with-images {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 12px; align-items: start;
+      }
+      .text-image-layout .text-content, .content-with-images .text-column { min-width: 0; }
+      .content-with-images .images-column { display: flex; flex-direction: column; gap: 12px; }
+      .content-with-images .image-row { display: grid; gap: 10px; }
+      .content-with-images .image-large-row { grid-template-columns: 1fr; }
+      .content-with-images .image-medium-row { grid-template-columns: 1fr 1fr; }
+      .content-with-images .image-small-row { grid-template-columns: 1fr 1fr 1fr; }
+      .content-with-images .image-large-row img { max-height: 260px; }
+      .content-with-images .image-medium-row img { max-height: 160px; }
+      .content-with-images .image-small-row img { max-height: 110px; }
+
       figure { margin: 0; }
       figcaption { font-size: 12px; color: #555; margin-top: 8px; text-align: center; }
       img { 
@@ -718,7 +790,12 @@ async function main() {
   fs.writeFileSync(htmlPath, html);
   console.log('📝 HTML generated:', htmlPath);
 
-  await maybeCreatePDF(htmlPath, pdfPath, !!forcePdf, spread);
+  // PDF化は --pdf 指定時のみ（未指定なら HTML のみ生成）
+  if (forcePdf) {
+    await maybeCreatePDF(htmlPath, pdfPath, true, spread);
+  } else {
+    console.log('ℹ️ HTML のみ生成しました（PDF 化するには --pdf を指定してください）。');
+  }
 }
 
 main().catch((e) => {

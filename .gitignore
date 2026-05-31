@@ -17,8 +17,7 @@ docs/
 .DS_Store
 node_modules/
 
-# ロックファイル（必要に応じて）
-package-lock.json
+# ロックファイル: CI の `npm ci` に必要なため追跡する（ignore しない）
 
 # その他
 *.zip 

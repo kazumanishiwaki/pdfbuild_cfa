@@ -289,6 +289,40 @@ function detectTemplateType(templateSlug) {
   return templateMap[templateSlug] || 'default';
 }
 
+// 「見出し＋左本文＋右画像キャプション×N」系テンプレートの
+// 画像/キャプションのフィールド構成（ACF のフィールド名と一致させる）
+const HEADING_TEXT_IMAGE_SCHEMA = {
+  'heading-text-image-2': [
+    { size: 'medium', fields: [['image_1', 'caption_1'], ['image_2', 'caption_2']] }
+  ],
+  'heading-text-image-3-large-medium': [
+    { size: 'large',  fields: [['image_large', 'caption_large']] },
+    { size: 'medium', fields: [['image_medium_1', 'caption_medium_1'], ['image_medium_2', 'caption_medium_2']] }
+  ],
+  'heading-text-image-4-large-small': [
+    { size: 'large', fields: [['image_large', 'caption_large']] },
+    { size: 'small', fields: [['image_small_1', 'caption_small_1'], ['image_small_2', 'caption_small_2'], ['image_small_3', 'caption_small_3']] }
+  ],
+  'heading-text-image-4-medium': [
+    { size: 'medium', fields: [['image_medium_1', 'caption_medium_1'], ['image_medium_2', 'caption_medium_2'], ['image_medium_3', 'caption_medium_3'], ['image_medium_4', 'caption_medium_4']] }
+  ],
+  'heading-text-image-5-medium-small': [
+    { size: 'medium', fields: [['image_medium_1', 'caption_medium_1'], ['image_medium_2', 'caption_medium_2']] },
+    { size: 'small', fields: [['image_small_1', 'caption_small_1'], ['image_small_2', 'caption_small_2'], ['image_small_3', 'caption_small_3']] }
+  ]
+};
+
+// スキーマに沿って image/caption フィールドを content へコピー
+function assignHeadingTextImages(content, acf, templateType) {
+  const schema = HEADING_TEXT_IMAGE_SCHEMA[templateType] || [];
+  for (const group of schema) {
+    for (const [imgKey, capKey] of group.fields) {
+      content[imgKey] = normalizeImage(acf[imgKey]);
+      content[capKey] = acf[capKey] || '';
+    }
+  }
+}
+
 // テンプレート別フィールド処理
 function processTemplateFields(content, acf, templateType) {
   switch (templateType) {
@@ -368,7 +402,17 @@ function processTemplateFields(content, acf, templateType) {
       content.image = normalizeImage(acf.image);
       content.caption = acf.caption || '';
       break;
-      
+
+    case 'heading-text-image-2':
+    case 'heading-text-image-3-large-medium':
+    case 'heading-text-image-4-large-small':
+    case 'heading-text-image-4-medium':
+    case 'heading-text-image-5-medium-small':
+      content.heading = acf.heading || '';
+      content.left_content = acf.left_content || '';
+      assignHeadingTextImages(content, acf, templateType);
+      break;
+
     case 'timeline':
       content.timeline_title = acf.timeline_title || '';
       content.timeline_items = acf.timeline_items || [];
@@ -387,13 +431,13 @@ function processTemplateFields(content, acf, templateType) {
 }
 
 async function enrichImages(content, base, headers) {
-  // 全ての可能な画像フィールドをチェック
-  const imageFields = [
-    'photo1', 'photo2', // 後方互換性
-    'image', // image-caption-1
-    'image_1', 'image_2', 'image_3', 'image_4' // image-caption-2,3,4
-  ];
-  
+  // 画像になり得る全フィールドを動的に検出
+  //   photo1/photo2 (後方互換), image (image-caption-1),
+  //   image_1..N (image-caption-*, heading-text-image-*)
+  const imageFields = Object.keys(content).filter(
+    (k) => k === 'image' || k.startsWith('image_') || /^photo\d+$/.test(k)
+  );
+
   for (const key of imageFields) {
     const v = content[key];
     if (v && typeof v === 'object' && v.id && !v.url) {

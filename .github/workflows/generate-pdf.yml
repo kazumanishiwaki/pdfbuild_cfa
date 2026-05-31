@@ -248,11 +248,11 @@ jobs:
           
           # 見開きモードの確認とビルドコマンドの調整
           if [ "${SPREAD_MODE:-false}" = "true" ]; then
-            echo "📖 Building in spread mode with suffix: ${OUTPUT_SUFFIX:-}"
-            node scripts/build-batch.js --pdf --out out --spread --suffix "${OUTPUT_SUFFIX:-}"
+            echo "📖 Building in spread mode with suffix: ${OUTPUT_SUFFIX:-} (concurrency: ${CONCURRENCY:-2})"
+            node scripts/build-batch.js --pdf --out out --spread --suffix "${OUTPUT_SUFFIX:-}" --concurrency "${CONCURRENCY:-2}"
           else
-            echo "📄 Building in normal mode"
-            node scripts/build-batch.js --pdf --out out
+            echo "📄 Building in normal mode (concurrency: ${CONCURRENCY:-2})"
+            node scripts/build-batch.js --pdf --out out --concurrency "${CONCURRENCY:-2}"
           fi
 
       - name: Verify PDFs generated

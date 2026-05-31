@@ -39,7 +39,7 @@ try {
     { name: 'leftPageData変数', pattern: /let leftPageData = null/ },
     { name: 'rightPageData変数', pattern: /let rightPageData = null/ },
     { name: '見開きレイアウトCSS', pattern: /\.spread-layout/ },
-    { name: '隣接ページ読み込み', pattern: /leftPageId !== currentPageId/ }
+    { name: '隣接ページ読み込み', pattern: /leftPageNumber !== currentPageNumber/ }
   ];
   
   checks.forEach(check => {
@@ -61,7 +61,7 @@ try {
   const workflowChecks = [
     { name: 'spread_mode入力', pattern: /spread_mode:/ },
     { name: 'output_suffix入力', pattern: /output_suffix:/ },
-    { name: '隣接ページ取得ロジック', pattern: /EXPANDED_IDS/ },
+    { name: '隣接ページ自動発見', pattern: /DISCOVER_ADJACENT_BY_PAGENUM/ },
     { name: 'FETCH_PAGE_IDS使用', pattern: /FETCH_PAGE_IDS/ }
   ];
   

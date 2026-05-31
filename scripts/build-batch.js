@@ -25,6 +25,7 @@ function parseArgs() {
     else if (a === '--pdf') opts.pdf = true; // force attempt
     else if (a === '--spread') opts.spread = true; // spread mode
     else if (a === '--suffix') opts.suffix = args[++i]; // output suffix
+    else if (a === '--concurrency') opts.concurrency = parseInt(args[++i], 10); // 並列数
   }
   return opts;
 }
@@ -49,7 +50,8 @@ function runOne(jsonPath, outDir, forcePdf, spread, suffix) {
 }
 
 async function main() {
-  const { src, out, pdf: forcePdf, spread, suffix } = parseArgs();
+  const opts = parseArgs();
+  const { src, out, pdf: forcePdf, spread, suffix } = opts;
   const srcDir = path.resolve(process.cwd(), src);
   const outDir = path.resolve(process.cwd(), out);
 
@@ -88,16 +90,35 @@ async function main() {
     console.warn('⚠️ Failed to build page-index.json:', e.message);
   }
 
-  console.log(`Found ${files.length} content file(s).`);
-  for (const f of files) {
-    console.log('→ Building', f);
-    if (spread) console.log('  📖 Spread mode enabled');
-    if (suffix) console.log(`  📝 Output suffix: ${suffix}`);
-    await runOne(f, outDir, !!forcePdf, spread, suffix).catch((e) => {
-      console.error(e.message);
-    });
+  // 並列数: --concurrency > 環境変数 CONCURRENCY > 1（直列）
+  const concurrency = Math.max(
+    1,
+    opts.concurrency || parseInt(process.env.CONCURRENCY || '', 10) || 1
+  );
+  console.log(`Found ${files.length} content file(s). Concurrency: ${concurrency}`);
+  if (spread) console.log('  📖 Spread mode enabled');
+  if (suffix) console.log(`  📝 Output suffix: ${suffix}`);
+
+  // ワーカープール方式で最大 concurrency 件を同時ビルド
+  let nextIndex = 0;
+  let failures = 0;
+  async function worker() {
+    while (true) {
+      const i = nextIndex++;
+      if (i >= files.length) break;
+      const f = files[i];
+      console.log('→ Building', f);
+      try {
+        await runOne(f, outDir, !!forcePdf, spread, suffix);
+      } catch (e) {
+        failures++;
+        console.error(e.message);
+      }
+    }
   }
-  console.log('Done.');
+  const workers = Array.from({ length: Math.min(concurrency, files.length) }, () => worker());
+  await Promise.all(workers);
+  console.log(`Done. ${files.length - failures}/${files.length} succeeded.`);
 }
 
 main().catch((e) => {
